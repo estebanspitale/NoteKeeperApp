@@ -1,29 +1,24 @@
 package com.esteban.notekeeperapp
 
-import android.content.Context
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.esteban.notekeeperapp.ui.theme.NoteKeeperAppTheme
-import org.json.JSONArray
-import org.json.JSONObject
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.FirebaseFirestore
 
-/**
- * MainActivity es el punto de entrada principal de la aplicación Note Keeper.
- * Configura el diseño Edge-to-Edge e inicia el controlador de navegación.
- */
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -43,24 +38,43 @@ class MainActivity : ComponentActivity() {
 }
 
 /**
- * Estructura de datos que representa una nota individual con título y contenido.
+ * Estructura de datos de una nota almacenada en Cloud Firestore.
+ * Los valores por defecto permiten deserializar documentos cómodamente.
  */
 data class NoteModel(
-    val title: String,
-    val content: String
+    val id: String = "",
+    val title: String = "",
+    val content: String = ""
 )
 
 /**
- * Controlador de navegación principal que alterna entre la pantalla
- * de gestión de notas ("home") y la pantalla de información ("about").
+ * Controlador principal de navegación:
+ * - Si no hay sesión activa, muestra "auth" (Login / Registro).
+ * - Si hay usuario autenticado, alterna entre "home" (notas) y "about".
  */
 @Composable
 fun AppNavigator() {
-    var currentScreen by remember { mutableStateOf("home") }
+    val auth = remember { FirebaseAuth.getInstance() }
+    var currentUserEmail by remember { mutableStateOf(auth.currentUser?.email) }
+    var currentScreen by remember {
+        mutableStateOf(if (auth.currentUser != null) "home" else "auth")
+    }
 
     when (currentScreen) {
+        "auth" -> AuthScreen(
+            onAuthSuccess = {
+                currentUserEmail = auth.currentUser?.email
+                currentScreen = "home"
+            }
+        )
         "home" -> NoteKeeperScreen(
-            onNavigateToAbout = { currentScreen = "about" }
+            userEmail = currentUserEmail ?: "",
+            onNavigateToAbout = { currentScreen = "about" },
+            onSignOut = {
+                auth.signOut()
+                currentUserEmail = null
+                currentScreen = "auth"
+            }
         )
         "about" -> AboutScreen(
             onNavigateBack = { currentScreen = "home" }
@@ -69,66 +83,227 @@ fun AppNavigator() {
 }
 
 /**
- * Pantalla principal de la aplicación con campos separados para Título y Contenido,
- * permitiendo crear, listar con título personalizado, editar y eliminar con confirmación.
- *
- * @param onNavigateToAbout Callback para navegar hacia la pantalla About.
+ * Pantalla de inicio de sesión y registro con Firebase Authentication (Email / Password).
  */
 @Composable
-fun NoteKeeperScreen(onNavigateToAbout: () -> Unit) {
-    val context = LocalContext.current
+fun AuthScreen(onAuthSuccess: () -> Unit) {
+    val auth = remember { FirebaseAuth.getInstance() }
 
-    // Estados para los campos de entrada de título y contenido
+    var email by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var isRegisterMode by remember { mutableStateOf(false) }
+    var isLoading by remember { mutableStateOf(false) }
+    var errorMessage by remember { mutableStateOf("") }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(24.dp),
+        verticalArrangement = Arrangement.Center
+    ) {
+        Text(
+            text = "Note Keeper Cloud",
+            fontSize = 28.sp,
+            fontWeight = FontWeight.Bold
+        )
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        Text(
+            text = if (isRegisterMode) {
+                "Create a new account to sync notes to Firestore"
+            } else {
+                "Sign in to access your cloud notes"
+            },
+            fontSize = 14.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+
+        Spacer(modifier = Modifier.height(20.dp))
+
+        OutlinedTextField(
+            value = email,
+            onValueChange = { email = it },
+            label = { Text("Email") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        OutlinedTextField(
+            value = password,
+            onValueChange = { password = it },
+            label = { Text("Password (min. 6 characters)") },
+            singleLine = true,
+            visualTransformation = PasswordVisualTransformation(),
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        Button(
+            onClick = {
+                val cleanEmail = email.trim()
+                val cleanPassword = password.trim()
+
+                if (cleanEmail.isEmpty() || cleanPassword.length < 6) {
+                    errorMessage = "Enter a valid email and a password of at least 6 characters."
+                    return@Button
+                }
+
+                isLoading = true
+                errorMessage = ""
+
+                val task = if (isRegisterMode) {
+                    auth.createUserWithEmailAndPassword(cleanEmail, cleanPassword)
+                } else {
+                    auth.signInWithEmailAndPassword(cleanEmail, cleanPassword)
+                }
+
+                task.addOnCompleteListener { result ->
+                    isLoading = false
+                    if (result.isSuccessful) {
+                        onAuthSuccess()
+                    } else {
+                        errorMessage = result.exception?.localizedMessage ?: "Authentication failed."
+                    }
+                }
+            },
+            enabled = !isLoading,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            if (isLoading) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(20.dp),
+                    strokeWidth = 2.dp
+                )
+            } else {
+                Text(if (isRegisterMode) "Create Account" else "Sign In")
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        TextButton(
+            onClick = {
+                isRegisterMode = !isRegisterMode
+                errorMessage = ""
+            },
+            modifier = Modifier.align(Alignment.CenterHorizontally)
+        ) {
+            Text(
+                if (isRegisterMode) {
+                    "Already have an account? Sign In"
+                } else {
+                    "Need an account? Register here"
+                }
+            )
+        }
+
+        if (errorMessage.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = errorMessage,
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.error
+            )
+        }
+    }
+}
+
+/**
+ * Función auxiliar para obtener la colección de notas del usuario autenticado:
+ * users/{uid}/notes
+ */
+private fun userNotesCollection(db: FirebaseFirestore, uid: String) =
+    db.collection("users").document(uid).collection("notes")
+
+/**
+ * Carga las notas del usuario actual desde Cloud Firestore.
+ */
+private fun fetchNotesFromFirestore(
+    db: FirebaseFirestore,
+    uid: String,
+    onResult: (List<NoteModel>, String?) -> Unit
+) {
+    userNotesCollection(db, uid)
+        .get()
+        .addOnSuccessListener { snapshot ->
+            val loaded = snapshot.documents.mapNotNull { doc ->
+                val title = doc.getString("title") ?: return@mapNotNull null
+                val content = doc.getString("content") ?: ""
+                NoteModel(
+                    id = doc.id,
+                    title = title,
+                    content = content
+                )
+            }
+            onResult(loaded, null)
+        }
+        .addOnFailureListener { exception ->
+            onResult(emptyList(), exception.localizedMessage ?: "Error loading notes.")
+        }
+}
+
+/**
+ * Pantalla principal de gestión de notas conectada a Cloud Firestore.
+ */
+@Composable
+fun NoteKeeperScreen(
+    userEmail: String,
+    onNavigateToAbout: () -> Unit,
+    onSignOut: () -> Unit
+) {
+    val auth = remember { FirebaseAuth.getInstance() }
+    val db = remember { FirebaseFirestore.getInstance() }
+    val uid = auth.currentUser?.uid
+
     var titleInput by remember { mutableStateOf("") }
     var contentInput by remember { mutableStateOf("") }
-
-    // Lista de notas cargadas en memoria
     var notesList by remember { mutableStateOf(listOf<NoteModel>()) }
-
-    // Controla si el listado inferior es visible
     var isListVisible by remember { mutableStateOf(false) }
 
-    // Índice de la nota en edición (-1 si es una nota nueva)
-    var editingIndex by remember { mutableIntStateOf(-1) }
+    // Guarda el ID de la nota en edición ("" si es una nota nueva)
+    var editingNoteId by remember { mutableStateOf("") }
 
-    // Índice de la nota pendiente de confirmación para eliminar
-    var noteIndexToDelete by remember { mutableIntStateOf(-1) }
+    // Nota pendiente de confirmación para borrar
+    var noteToDelete by remember { mutableStateOf<NoteModel?>(null) }
 
-    // Mensaje de estado para retroalimentación visual
     var statusMessage by remember { mutableStateOf("") }
 
-    // Diálogo modal de confirmación antes de borrar una nota
-    if (noteIndexToDelete != -1) {
-        val noteToDeleteObj = notesList.getOrNull(noteIndexToDelete)
+    // Diálogo modal de confirmación antes de eliminar en Firestore
+    noteToDelete?.let { targetNote ->
         AlertDialog(
-            onDismissRequest = { noteIndexToDelete = -1 },
-            title = {
-                Text(text = "Delete Note")
-            },
+            onDismissRequest = { noteToDelete = null },
+            title = { Text(text = "Delete Note") },
             text = {
-                Text(text = "Are you sure you want to delete '${noteToDeleteObj?.title ?: "this note"}'? This action cannot be undone.")
+                Text(
+                    text = "Are you sure you want to delete '${targetNote.title}'? This action cannot be undone."
+                )
             },
             confirmButton = {
                 TextButton(
                     onClick = {
-                        val index = noteIndexToDelete
-                        if (index in notesList.indices) {
-                            val updatedList = notesList.toMutableList()
-                            updatedList.removeAt(index)
-                            saveNotesListToStorage(context, updatedList)
-                            notesList = updatedList
-
-                            if (editingIndex == index) {
-                                editingIndex = -1
-                                titleInput = ""
-                                contentInput = ""
-                            } else if (editingIndex > index) {
-                                editingIndex -= 1
-                            }
-
-                            statusMessage = "Note deleted successfully."
+                        if (uid != null && targetNote.id.isNotEmpty()) {
+                            userNotesCollection(db, uid).document(targetNote.id)
+                                .delete()
+                                .addOnSuccessListener {
+                                    notesList = notesList.filterNot { it.id == targetNote.id }
+                                    if (editingNoteId == targetNote.id) {
+                                        editingNoteId = ""
+                                        titleInput = ""
+                                        contentInput = ""
+                                    }
+                                    statusMessage = "Note deleted from cloud."
+                                }
+                                .addOnFailureListener { e ->
+                                    statusMessage = "Delete failed: ${e.localizedMessage}"
+                                }
                         }
-                        noteIndexToDelete = -1
+                        noteToDelete = null
                     }
                 ) {
                     Text(
@@ -141,7 +316,7 @@ fun NoteKeeperScreen(onNavigateToAbout: () -> Unit) {
             dismissButton = {
                 TextButton(
                     onClick = {
-                        noteIndexToDelete = -1
+                        noteToDelete = null
                         statusMessage = "Deletion cancelled."
                     }
                 ) {
@@ -158,23 +333,43 @@ fun NoteKeeperScreen(onNavigateToAbout: () -> Unit) {
             .navigationBarsPadding()
             .padding(20.dp)
     ) {
-        Text(
-            text = "Note Keeper App",
-            fontSize = 26.sp,
-            fontWeight = FontWeight.Bold
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Note Keeper App",
+                    fontSize = 26.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = if (userEmail.isNotEmpty()) "Signed in: $userEmail" else "Cloud Sync Active",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
 
-        Spacer(modifier = Modifier.height(4.dp))
+            TextButton(onClick = onSignOut) {
+                Text("Sign Out")
+            }
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
 
         Text(
-            text = if (editingIndex == -1) "Create a new note below" else "Editing note: '${titleInput}'",
+            text = if (editingNoteId.isEmpty()) {
+                "Create a new note below"
+            } else {
+                "Editing note: '$titleInput'"
+            },
             fontSize = 14.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        // Campo de texto para el Título de la nota
         OutlinedTextField(
             value = titleInput,
             onValueChange = { titleInput = it },
@@ -185,7 +380,6 @@ fun NoteKeeperScreen(onNavigateToAbout: () -> Unit) {
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        // Campo de texto para el Contenido de la nota
         OutlinedTextField(
             value = contentInput,
             onValueChange = { contentInput = it },
@@ -197,7 +391,6 @@ fun NoteKeeperScreen(onNavigateToAbout: () -> Unit) {
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        // Fila de botones principales
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -207,45 +400,93 @@ fun NoteKeeperScreen(onNavigateToAbout: () -> Unit) {
                     val trimmedTitle = titleInput.trim()
                     val trimmedContent = contentInput.trim()
 
-                    if (trimmedTitle.isNotEmpty() && trimmedContent.isNotEmpty()) {
-                        val currentStoredNotes = loadNotesListFromStorage(context).toMutableList()
-                        val newNote = NoteModel(trimmedTitle, trimmedContent)
+                    if (uid == null) {
+                        statusMessage = "User session not found. Please sign in again."
+                        return@Button
+                    }
 
-                        if (editingIndex == -1) {
-                            currentStoredNotes.add(newNote)
-                            statusMessage = "Note saved!"
-                        } else {
-                            if (editingIndex in currentStoredNotes.indices) {
-                                currentStoredNotes[editingIndex] = newNote
-                                statusMessage = "Note updated!"
-                            }
-                            editingIndex = -1
-                        }
-
-                        saveNotesListToStorage(context, currentStoredNotes)
-                        titleInput = ""
-                        contentInput = ""
-
-                        if (isListVisible) {
-                            notesList = currentStoredNotes
-                        }
-                    } else {
+                    if (trimmedTitle.isEmpty() || trimmedContent.isEmpty()) {
                         statusMessage = "Please fill both title and content."
+                        return@Button
+                    }
+
+                    val notesRef = userNotesCollection(db, uid)
+
+                    if (editingNoteId.isEmpty()) {
+                        val newDocRef = notesRef.document()
+                        val noteData = mapOf(
+                            "title" to trimmedTitle,
+                            "content" to trimmedContent
+                        )
+                        newDocRef.set(noteData)
+                            .addOnSuccessListener {
+                                val createdNote = NoteModel(
+                                    id = newDocRef.id,
+                                    title = trimmedTitle,
+                                    content = trimmedContent
+                                )
+                                titleInput = ""
+                                contentInput = ""
+                                statusMessage = "Note saved to Firestore!"
+                                if (isListVisible) {
+                                    notesList = notesList + createdNote
+                                }
+                            }
+                            .addOnFailureListener { e ->
+                                statusMessage = "Save failed: ${e.localizedMessage}"
+                            }
+                    } else {
+                        val docId = editingNoteId
+                        val updatedData = mapOf(
+                            "title" to trimmedTitle,
+                            "content" to trimmedContent
+                        )
+                        notesRef.document(docId)
+                            .set(updatedData)
+                            .addOnSuccessListener {
+                                val updatedNote = NoteModel(
+                                    id = docId,
+                                    title = trimmedTitle,
+                                    content = trimmedContent
+                                )
+                                editingNoteId = ""
+                                titleInput = ""
+                                contentInput = ""
+                                statusMessage = "Note updated in Firestore!"
+                                if (isListVisible) {
+                                    notesList = notesList.map {
+                                        if (it.id == docId) updatedNote else it
+                                    }
+                                }
+                            }
+                            .addOnFailureListener { e ->
+                                statusMessage = "Update failed: ${e.localizedMessage}"
+                            }
                     }
                 },
                 modifier = Modifier.weight(1f)
             ) {
-                Text(if (editingIndex == -1) "Save Note" else "Update Note")
+                Text(if (editingNoteId.isEmpty()) "Save Note" else "Update Note")
             }
 
             Button(
                 onClick = {
-                    notesList = loadNotesListFromStorage(context)
-                    isListVisible = true
-                    statusMessage = if (notesList.isEmpty()) {
-                        "No saved notes found."
-                    } else {
-                        "Loaded ${notesList.size} note(s)."
+                    if (uid == null) {
+                        statusMessage = "User session not found."
+                        return@Button
+                    }
+                    fetchNotesFromFirestore(db, uid) { loadedNotes, error ->
+                        isListVisible = true
+                        if (error != null) {
+                            statusMessage = error
+                        } else {
+                            notesList = loadedNotes
+                            statusMessage = if (loadedNotes.isEmpty()) {
+                                "No cloud notes found."
+                            } else {
+                                "Loaded ${loadedNotes.size} note(s) from cloud."
+                            }
+                        }
                     }
                 },
                 modifier = Modifier.weight(1f)
@@ -254,11 +495,11 @@ fun NoteKeeperScreen(onNavigateToAbout: () -> Unit) {
             }
         }
 
-        if (editingIndex != -1) {
+        if (editingNoteId.isNotEmpty()) {
             Spacer(modifier = Modifier.height(4.dp))
             TextButton(
                 onClick = {
-                    editingIndex = -1
+                    editingNoteId = ""
                     titleInput = ""
                     contentInput = ""
                     statusMessage = "Edit cancelled."
@@ -294,14 +535,14 @@ fun NoteKeeperScreen(onNavigateToAbout: () -> Unit) {
 
         if (!isListVisible) {
             Text(
-                text = "Press 'Load Notes' to view your saved notes here.",
+                text = "Press 'Load Notes' to view your cloud notes here.",
                 fontSize = 14.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f)
             )
         } else if (notesList.isEmpty()) {
             Text(
-                text = "Your notes list is currently empty.",
+                text = "Your cloud notes list is currently empty.",
                 fontSize = 14.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f)
@@ -311,17 +552,17 @@ fun NoteKeeperScreen(onNavigateToAbout: () -> Unit) {
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                itemsIndexed(notesList) { index, noteItem ->
+                items(items = notesList, key = { it.id }) { noteItem ->
                     NoteItemCard(
                         note = noteItem,
                         onEditClick = {
                             titleInput = noteItem.title
                             contentInput = noteItem.content
-                            editingIndex = index
+                            editingNoteId = noteItem.id
                             statusMessage = "Editing '${noteItem.title}'..."
                         },
                         onDeleteClick = {
-                            noteIndexToDelete = index
+                            noteToDelete = noteItem
                         }
                     )
                 }
@@ -340,8 +581,7 @@ fun NoteKeeperScreen(onNavigateToAbout: () -> Unit) {
 }
 
 /**
- * Componente visual que representa una tarjeta de nota mostrando su Título personalizado
- * en lugar de un número genérico, junto con su contenido y botones de acción.
+ * Tarjeta visual de una nota con su título personalizado, contenido y acciones.
  */
 @Composable
 fun NoteItemCard(
@@ -360,7 +600,6 @@ fun NoteItemCard(
                 .fillMaxWidth()
                 .padding(12.dp)
         ) {
-            // Muestra el Título personalizado de la nota
             Text(
                 text = note.title,
                 fontSize = 16.sp,
@@ -370,7 +609,6 @@ fun NoteItemCard(
 
             Spacer(modifier = Modifier.height(4.dp))
 
-            // Muestra el contenido redactado
             Text(
                 text = note.content,
                 fontSize = 14.sp
@@ -428,7 +666,7 @@ fun AboutScreen(onNavigateBack: () -> Unit) {
         Spacer(modifier = Modifier.height(16.dp))
 
         Text(
-            text = "Note Keeper App is a multi-screen Android application built with Kotlin and Jetpack Compose for managing personal notes with custom titles.",
+            text = "Note Keeper App is a multi-screen Android application built with Kotlin and Jetpack Compose with Firebase Authentication and Cloud Firestore.",
             fontSize = 16.sp
         )
 
@@ -436,9 +674,9 @@ fun AboutScreen(onNavigateBack: () -> Unit) {
 
         Text(
             text = "Key Features:\n" +
-                    "• Create, view, edit, and delete notes with custom titles (CRUD).\n" +
+                    "• User sign in and registration with Firebase Authentication.\n" +
+                    "• Create, view, edit, and delete notes with custom titles in Cloud Firestore.\n" +
                     "• Interactive delete confirmation dialogs.\n" +
-                    "• Persistent local storage using JSON serialization in SharedPreferences.\n" +
                     "• Multi-screen navigation architecture.",
             fontSize = 15.sp
         )
@@ -461,41 +699,4 @@ fun AboutScreen(onNavigateBack: () -> Unit) {
             Text("Back to Notes")
         }
     }
-}
-
-/**
- * Serializa la lista de objetos NoteModel a formato JSON para guardarla en SharedPreferences.
- */
-fun saveNotesListToStorage(context: Context, notes: List<NoteModel>) {
-    val sharedPreferences = context.getSharedPreferences("NotePrefs", Context.MODE_PRIVATE)
-    val jsonArray = JSONArray()
-    for (note in notes) {
-        val jsonObj = JSONObject().apply {
-            put("title", note.title)
-            put("content", note.content)
-        }
-        jsonArray.put(jsonObj)
-    }
-    with(sharedPreferences.edit()) {
-        putString("saved_notes_list_v2", jsonArray.toString())
-        apply()
-    }
-}
-
-/**
- * Lee y deserializa el JSON guardado en SharedPreferences convirtiéndolo en una lista de NoteModel.
- */
-fun loadNotesListFromStorage(context: Context): List<NoteModel> {
-    val sharedPreferences = context.getSharedPreferences("NotePrefs", Context.MODE_PRIVATE)
-    val jsonString = sharedPreferences.getString("saved_notes_list_v2", null) ?: return emptyList()
-
-    val notesList = mutableListOf<NoteModel>()
-    val jsonArray = JSONArray(jsonString)
-    for (i in 0 until jsonArray.length()) {
-        val jsonObj = jsonArray.getJSONObject(i)
-        val title = jsonObj.getString("title")
-        val content = jsonObj.getString("content")
-        notesList.add(NoteModel(title, content))
-    }
-    return notesList
 }
