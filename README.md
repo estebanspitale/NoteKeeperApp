@@ -4,7 +4,7 @@
 
 The application allows users to register or sign in with email and password via Firebase Authentication, and create, view, edit, and delete notes with custom titles and content. Notes are stored and synchronized in Google Cloud Firestore under each user's space (`users/{uid}/notes`), ensuring persistence across sessions and devices, alongside multi-screen navigation between the note manager and an informational "About" screen.
 
-[Software Demo Video](VIDEO_LINK_HERE)
+[Software Demo Video](https://www.youtube.com/watch?v=cZMISfk5d1o)
 
 # Development Environment
 
